@@ -58,12 +58,17 @@ export interface DecisionMessageInput {
 export interface DecisionRequest {
   model?: string;
   systemPrompt?: string;
-  prompt: string;
+  /** Required for structured JSON decision models (non-native). */
+  prompt?: string;
   messages?: DecisionMessageInput[];
   schema?: Record<string, unknown>;
   thinkingLevel?: string;
   temperature?: number;
   maxOutputTokens?: number;
+  /** Gemini Decisions API shared input (required for gemini-decision-1/2). */
+  input?: unknown;
+  /** Gemini Decisions API typed questions map (required for gemini-decision-1/2). */
+  questions?: Record<string, unknown>;
 }
 
 export interface ScheduleInput {

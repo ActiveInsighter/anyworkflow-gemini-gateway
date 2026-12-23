@@ -42,6 +42,15 @@ function parseRetryAfter(headerValue: string | null): number | undefined {
   return undefined;
 }
 
+export interface GeminiApiCallOptions {
+  /** Path relative to GEMINI_API_BASE, e.g. "/models/gemini-2.5-flash:generateContent" or "/decisions". */
+  path: string;
+  body: unknown;
+  maxAttempts?: number;
+  overrideApiKey?: string;
+  ctx?: ExecutionContext;
+}
+
 export interface GeminiCallOptions {
   model: string;
   action: 'generateContent' | 'streamGenerateContent';
@@ -53,13 +62,12 @@ export interface GeminiCallOptions {
 }
 
 /**
- * Calls Google Gemini REST API with automatic KeyPool rotation and retry on 429/503.
+ * Calls any Google Gemini REST endpoint with automatic KeyPool rotation and retry on 429/5xx.
  */
-export async function callGeminiUpstream(env: Env, opts: GeminiCallOptions): Promise<Response> {
+export async function callGeminiApi(env: Env, opts: GeminiApiCallOptions): Promise<Response> {
   const base = (env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
-  const cleanModel = opts.model.replace(/^models\//i, '');
-  const query = opts.action === 'streamGenerateContent' && opts.streamSse !== false ? '?alt=sse' : '';
-  const targetUrl = `${base}/models/${encodeURIComponent(cleanModel)}:${opts.action}${query}`;
+  const cleanPath = opts.path.startsWith('/') ? opts.path : `/${opts.path}`;
+  const targetUrl = `${base}${cleanPath}`;
 
   if (opts.overrideApiKey) {
     return fetch(targetUrl, {
@@ -132,13 +140,56 @@ export async function callGeminiUpstream(env: Env, opts: GeminiCallOptions): Pro
       },
     });
 
-    // Retry on rate limit or transient upstream 5xx with another key
-    if (upstream.status !== 429 && upstream.status < 500) {
+    // Retry on rate limit, depleted billing key, or transient upstream 5xx with another key.
+    const errorText = JSON.stringify(errorBody ?? '');
+    const payloadQpsBlocked = upstream.status === 429 && /identical or near-identical/i.test(errorText);
+    const quotaBlocked =
+      upstream.status === 429 ||
+      upstream.status === 402 ||
+      /prepayment credits|credits are depleted|billing/i.test(errorText);
+    if (!quotaBlocked && upstream.status < 500) {
       return lastResponse;
+    }
+
+    // Gemini Decision's duplicate-payload QPS guard resets within a second;
+    // immediate retries only burn more keys, so wait before trying again.
+    if (payloadQpsBlocked && attempt < maxAttempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     }
   }
 
   return lastResponse ?? new Response('Upstream Gemini request failed', { status: 502 });
+}
+
+/**
+ * Calls model-scoped Gemini generateContent / streamGenerateContent endpoints.
+ */
+export async function callGeminiUpstream(env: Env, opts: GeminiCallOptions): Promise<Response> {
+  const cleanModel = opts.model.replace(/^models\//i, '');
+  const query = opts.action === 'streamGenerateContent' && opts.streamSse !== false ? '?alt=sse' : '';
+  return callGeminiApi(env, {
+    path: `/models/${encodeURIComponent(cleanModel)}:${opts.action}${query}`,
+    body: opts.body,
+    maxAttempts: opts.maxAttempts,
+    overrideApiKey: opts.overrideApiKey,
+    ctx: opts.ctx,
+  });
+}
+
+/**
+ * Calls the Gemini Decisions API (POST /v1beta/decisions) for gemini-decision-1/2 models.
+ */
+export async function callGeminiDecisionsApi(
+  env: Env,
+  opts: { body: unknown; maxAttempts?: number; overrideApiKey?: string; ctx?: ExecutionContext },
+): Promise<Response> {
+  return callGeminiApi(env, {
+    path: '/decisions',
+    body: opts.body,
+    maxAttempts: opts.maxAttempts,
+    overrideApiKey: opts.overrideApiKey,
+    ctx: opts.ctx,
+  });
 }
 
 export async function listGeminiModels(env: Env, overrideApiKey?: string): Promise<Response> {

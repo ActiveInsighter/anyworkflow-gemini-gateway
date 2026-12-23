@@ -3,7 +3,7 @@ import { KeyPoolDO } from './durable-objects/key-pool-do.ts';
 import { SchedulerDO } from './durable-objects/scheduler-do.ts';
 import { executeAgentDispatch, queryAgentDispatchStatus } from './executors/agent.ts';
 import { executeGeminiNativeChat, executeOpenAICompatChat } from './executors/chat.ts';
-import { executeDecisionModel, resolveDecisionModelId } from './executors/decision.ts';
+import { executeDecisionsApiPassthrough, executeDecisionModel, isNativeDecisionModel, resolveDecisionModelId } from './executors/decision.ts';
 import { listGeminiModels } from './providers/gemini.ts';
 import type { OpenAIChatRequest } from './providers/openai-compat.ts';
 import { classifyModel } from './router/classifier.ts';
@@ -103,10 +103,25 @@ export default {
         return await listGeminiModels(env, callerKey);
       }
 
+      // Gemini Decision 1/2 models use the Decisions API (POST /v1beta/decisions)
+      const nativeDecisionHint = 'uses the Gemini Decisions API; POST /v1beta/decisions or /v1/decision instead';
+      if (request.method === 'POST' && path === '/v1beta/decisions') {
+        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body) return jsonError(400, 'Invalid JSON body');
+        const result = await executeDecisionsApiPassthrough(env, body, callerKey, ctx);
+        return Response.json(result.data, {
+          status: result.status,
+          headers: { 'access-control-allow-origin': '*' },
+        });
+      }
+
       const geminiMatch = path.match(/^\/v1beta\/models\/([^:]+):(generateContent|streamGenerateContent)$/);
       if (request.method === 'POST' && geminiMatch) {
         const model = decodeURIComponent(geminiMatch[1]!);
         const action = geminiMatch[2] as 'generateContent' | 'streamGenerateContent';
+        if (isNativeDecisionModel(model)) {
+          return jsonError(400, `Model ${model} ${nativeDecisionHint}`);
+        }
         const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
         if (!body) return jsonError(400, 'Invalid JSON body');
 
@@ -155,6 +170,10 @@ export default {
           return jsonError(400, 'Invalid OpenAI chat completions payload');
         }
 
+        if (isNativeDecisionModel(body.model)) {
+          return jsonError(400, `Model ${body.model} ${nativeDecisionHint}`);
+        }
+
         const category = classifyModel(body.model);
         if (category === 'agent') {
           return await executeAgentDispatch(env, {
@@ -186,14 +205,22 @@ export default {
         return await queryAgentDispatchStatus(env, requestId, workflow);
       }
 
-      // 7. Class 3: Explicit Decision Model API (structured JSON in Worker)
+      // 7. Class 3: Explicit Decision Model API
+      //    - gemini-decision-1/2 (aliases: decision1/decision2): Gemini Decisions API (input + questions)
+      //    - other decision models (or `gemini-decision` alias): structured JSON generateContent
       if (request.method === 'POST' && path === '/v1/decision') {
         const body = (await request.json().catch(() => null)) as DecisionRequest | null;
-        if (!body || typeof body.prompt !== 'string' || !body.prompt.trim()) {
-          return jsonError(400, 'prompt is required');
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return jsonError(400, 'Invalid JSON body');
         }
-        if (body.schema != null && (typeof body.schema !== 'object' || Array.isArray(body.schema))) {
-          return jsonError(400, 'schema must be a JSON object');
+        const resolvedModel = resolveDecisionModelId(body.model, env);
+        if (!isNativeDecisionModel(resolvedModel)) {
+          if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
+            return jsonError(400, 'prompt is required');
+          }
+          if (body.schema != null && (typeof body.schema !== 'object' || Array.isArray(body.schema))) {
+            return jsonError(400, 'schema must be a JSON object');
+          }
         }
         const result = await executeDecisionModel(env, body, callerKey, ctx);
         return Response.json(result.data, {

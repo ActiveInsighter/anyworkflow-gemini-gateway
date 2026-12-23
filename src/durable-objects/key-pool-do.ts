@@ -267,6 +267,18 @@ export class KeyPoolDO extends DurableObject<Env> {
       return;
     }
 
+    // Duplicate/similar-payload QPS throttling is not a key health problem;
+    // keep the key warm and simply wait for the short window to pass.
+    if (kind === 'payload_qps') return;
+
+    if (kind === 'billing_exhausted') {
+      this.ctx.storage.sql.exec(
+        `UPDATE key_state SET disabled_reason = 'billing_exhausted', total_errors = total_errors + 1 WHERE key_hash = ?`,
+        input.keyHash,
+      );
+      return;
+    }
+
     if (kind === 'daily_exhausted') {
       this.ctx.storage.sql.exec(
         `UPDATE key_state SET exhausted_day = ?, total_errors = total_errors + 1 WHERE key_hash = ?`,

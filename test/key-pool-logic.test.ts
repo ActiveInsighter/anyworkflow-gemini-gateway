@@ -26,6 +26,20 @@ test('classifyUpstreamError differentiates rate_limit, daily_exhausted, and perm
   );
   assert.equal(classifyUpstreamError(400, { error: { details: [{ reason: 'API_KEY_INVALID' }] } }), 'permanent_invalid');
   assert.equal(classifyUpstreamError(400, { error: { message: 'Invalid JSON in user prompt' } }), 'none');
+  assert.equal(
+    classifyUpstreamError(402, { error: { message: 'Your prepayment credits are depleted.' } }),
+    'billing_exhausted',
+  );
+  assert.equal(
+    classifyUpstreamError(403, { error: { message: 'Your prepayment credits are depleted. Please go to AI Studio' } }),
+    'billing_exhausted',
+  );
+  assert.equal(
+    classifyUpstreamError(429, {
+      error: { message: 'The query-per-second (QPS) limit for identical or near-identical request payloads has been exceeded.' },
+    }),
+    'payload_qps',
+  );
 });
 
 test('computeCooldownMs uses Retry-After or exponential backoff capped at 300s', () => {

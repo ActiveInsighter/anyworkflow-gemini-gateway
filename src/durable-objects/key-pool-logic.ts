@@ -1,7 +1,7 @@
 const BASE_COOLDOWN_MS = 20_000;
 const MAX_COOLDOWN_MS = 300_000;
 
-export type QuotaErrorKind = 'rate_limit' | 'daily_exhausted' | 'permanent_invalid' | 'none';
+export type QuotaErrorKind = 'rate_limit' | 'daily_exhausted' | 'permanent_invalid' | 'billing_exhausted' | 'payload_qps' | 'none';
 
 export function parseApiKeys(raw: string | undefined): string[] {
   if (!raw) return [];
@@ -40,8 +40,17 @@ export function parseKeyGroups(keyCount: number, rawGroups: string | undefined):
 }
 
 export function classifyUpstreamError(status: number, payload: unknown): QuotaErrorKind {
+  const text = JSON.stringify(payload ?? '').toLowerCase();
+  if (
+    status === 402 ||
+    text.includes('prepayment credits') ||
+    text.includes('credits are depleted') ||
+    text.includes('billing')
+  ) {
+    return 'billing_exhausted';
+  }
+
   if (status === 400 || status === 401 || status === 403) {
-    const text = JSON.stringify(payload ?? '').toLowerCase();
     if (
       status === 401 ||
       text.includes('api_key_invalid') ||
@@ -55,7 +64,9 @@ export function classifyUpstreamError(status: number, payload: unknown): QuotaEr
   }
 
   if (status === 429) {
-    const text = JSON.stringify(payload ?? '').toLowerCase();
+    if (text.includes('identical or near-identical')) {
+      return 'payload_qps';
+    }
     if (
       text.includes('perday') ||
       text.includes('per_day') ||
